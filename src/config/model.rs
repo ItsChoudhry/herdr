@@ -353,6 +353,18 @@ pub struct KeysConfig {
     pub rename_workspace: BindingConfig,
     /// Close the selected workspace. Default: "prefix+shift+d"
     pub close_workspace: BindingConfig,
+    /// Enter workspace reorder mode for the active workspace or group. Unset by default.
+    pub reorder_workspace: BindingConfig,
+    /// Move the held workspace up in reorder mode. Unset by default.
+    pub reorder_workspace_up: BindingConfig,
+    /// Move the held workspace down in reorder mode. Unset by default.
+    pub reorder_workspace_down: BindingConfig,
+    /// Confirm the held workspace position in reorder mode. Unset by default.
+    pub reorder_workspace_confirm: BindingConfig,
+    /// Cancel workspace reorder mode and restore the original order. Unset by default.
+    pub reorder_workspace_cancel: BindingConfig,
+    /// Jump the held workspace directly to slot 1-9 in reorder mode. Unset by default.
+    pub reorder_workspace_slot: BindingConfig,
     /// Open the workspace navigation surface. Default: "prefix+w"
     pub workspace_picker: BindingConfig,
     /// Open the session navigator. Default: "prefix+g"
@@ -490,6 +502,18 @@ pub(crate) struct KeysConfigOverlay {
     rename_workspace: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     close_workspace: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reorder_workspace: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reorder_workspace_up: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reorder_workspace_down: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reorder_workspace_confirm: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reorder_workspace_cancel: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reorder_workspace_slot: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace_picker: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -652,6 +676,12 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(remove_worktree);
         apply_field!(rename_workspace);
         apply_field!(close_workspace);
+        apply_field!(reorder_workspace);
+        apply_field!(reorder_workspace_up);
+        apply_field!(reorder_workspace_down);
+        apply_field!(reorder_workspace_confirm);
+        apply_field!(reorder_workspace_cancel);
+        apply_field!(reorder_workspace_slot);
         apply_field!(workspace_picker);
         apply_field!(goto);
         apply_field!(navigate_workspace_up);
@@ -757,6 +787,12 @@ impl KeysConfig {
         copy_effective_action_field!(remove_worktree, keybinds.remove_worktree);
         copy_effective_action_field!(rename_workspace, keybinds.rename_workspace);
         copy_effective_action_field!(close_workspace, keybinds.close_workspace);
+        copy_effective_action_field!(reorder_workspace, keybinds.reorder_workspace);
+        copy_effective_action_field!(reorder_workspace_up, keybinds.reorder.up);
+        copy_effective_action_field!(reorder_workspace_down, keybinds.reorder.down);
+        copy_effective_action_field!(reorder_workspace_confirm, keybinds.reorder.confirm);
+        copy_effective_action_field!(reorder_workspace_cancel, keybinds.reorder.cancel);
+        copy_effective_indexed_field!(reorder_workspace_slot, keybinds.reorder.slot);
         copy_effective_action_field!(workspace_picker, keybinds.workspace_picker);
         copy_effective_action_field!(goto, keybinds.goto);
         copy_effective_action_field!(navigate_workspace_up, keybinds.navigate.workspace_up);
@@ -1129,6 +1165,12 @@ impl Default for KeysConfig {
             remove_worktree: BindingConfig::empty(),
             rename_workspace: BindingConfig::one("prefix+shift+w"),
             close_workspace: BindingConfig::one("prefix+shift+d"),
+            reorder_workspace: BindingConfig::empty(),
+            reorder_workspace_up: BindingConfig::empty(),
+            reorder_workspace_down: BindingConfig::empty(),
+            reorder_workspace_confirm: BindingConfig::empty(),
+            reorder_workspace_cancel: BindingConfig::empty(),
+            reorder_workspace_slot: BindingConfig::empty(),
             workspace_picker: BindingConfig::one("prefix+w"),
             goto: BindingConfig::one("prefix+g"),
             navigate_workspace_up: BindingConfig::one("up"),

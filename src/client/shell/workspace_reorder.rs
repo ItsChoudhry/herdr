@@ -1,7 +1,5 @@
 use super::*;
 
-// Wired into ClientShellState and sidebar rendering in the follow-up TUI reorder PR.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WorkspaceReorderState {
     pub(super) source_workspace_id: String,
@@ -79,8 +77,6 @@ fn entry_group_key<'a>(
         .filter(|key| grouped.contains(key))
 }
 
-// Wired into ClientShellState and sidebar rendering in the follow-up TUI reorder PR.
-#[allow(dead_code)]
 impl WorkspaceReorderState {
     pub(super) fn start(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Option<Self> {
         let workspace = snapshot
@@ -187,6 +183,35 @@ impl WorkspaceReorderState {
         for group in groups {
             entries.extend(group);
         }
+    }
+
+    pub(super) fn holds_workspace(
+        &self,
+        snapshot: &ClientShellSnapshot,
+        workspace_id: &str,
+    ) -> bool {
+        if workspace_id == self.source_workspace_id {
+            return true;
+        }
+        let Some(source_key) = snapshot
+            .workspaces
+            .iter()
+            .find(|ws| ws.workspace_id == self.source_workspace_id)
+            .and_then(|ws| ws.worktree.as_ref())
+            .map(|wt| wt.key.as_str())
+        else {
+            return false;
+        };
+        let has_linked = snapshot.workspaces.iter().any(|ws| {
+            ws.worktree
+                .as_ref()
+                .is_some_and(|wt| wt.is_linked_worktree && wt.key == source_key)
+        });
+        has_linked
+            && snapshot.workspaces.iter().any(|ws| {
+                ws.workspace_id == workspace_id
+                    && ws.worktree.as_ref().is_some_and(|wt| wt.key == source_key)
+            })
     }
 
     pub(super) fn commit_method(

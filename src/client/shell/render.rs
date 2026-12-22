@@ -121,6 +121,18 @@ pub(super) fn render_mode_bar(
                     (" done".to_owned(), base),
                 ]);
             }
+            ClientShellMode::ReorderWorkspace => {
+                segments.extend([
+                    (" REORDER ".to_owned(), mode_style),
+                    ("  ".to_owned(), base),
+                    ("↑/↓/1-9".to_owned(), key),
+                    (" move  ".to_owned(), base),
+                    ("enter".to_owned(), key),
+                    (" drop  ".to_owned(), base),
+                    ("esc".to_owned(), key),
+                    (" cancel".to_owned(), base),
+                ]);
+            }
             ClientShellMode::Copy => {
                 let copy_mode = copy_mode?;
                 if let Some(prompt) = copy_mode.search_prompt.as_ref() {
@@ -246,6 +258,8 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
+    pub(super) workspace_reorder: Option<&'a super::workspace_reorder::WorkspaceReorderState>,
+    pub(super) reveal_reorder_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
 }
@@ -294,8 +308,13 @@ pub(super) fn render_shell(
                 snapshot,
                 config,
                 state
-                    .selected_workspace_id
-                    .map(|target| target.workspace_id.as_str()),
+                    .workspace_reorder
+                    .map(|reorder| reorder.source_workspace_id.as_str())
+                    .or_else(|| {
+                        state
+                            .selected_workspace_id
+                            .map(|target| target.workspace_id.as_str())
+                    }),
                 &mut hits,
             );
         } else {

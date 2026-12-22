@@ -94,7 +94,7 @@ impl ClientShellState {
     pub(crate) fn host_keyboard_report_all_requested(&self) -> bool {
         matches!(
             self.mode,
-            ClientShellMode::Prefix | ClientShellMode::Navigate
+            ClientShellMode::Prefix | ClientShellMode::Navigate | ClientShellMode::ReorderWorkspace
         )
     }
 
@@ -712,6 +712,10 @@ impl ClientShellState {
                 self.route_navigate_key(key, outcome);
                 None
             }
+            ClientShellMode::ReorderWorkspace => {
+                self.route_reorder_workspace_key(key, outcome);
+                None
+            }
             ClientShellMode::Resize => {
                 self.route_resize_key(key, outcome);
                 None
@@ -800,6 +804,20 @@ impl ClientShellState {
                 "Select an available workspace and press Enter before using workspace or pane actions",
             );
             outcome.repaint = true;
+            return;
+        }
+        if self
+            .config
+            .keybinds
+            .keybinds
+            .reorder_workspace
+            .matches_direct_key(key)
+        {
+            self.record_navigate_binding(
+                KeybindMatch::Action(KeybindAction::ReorderWorkspace),
+                false,
+                outcome,
+            );
             return;
         }
 
@@ -931,6 +949,124 @@ impl ClientShellState {
         self.mode = self.copy_or_terminal_mode();
         self.navigate_workspace_id = None;
         outcome.repaint = true;
+    }
+
+    pub(super) fn begin_workspace_reorder(&mut self, outcome: &mut ClientShellInput) {
+        if self.workspace_preview_action_blocked() {
+            return;
+        }
+        let Some(target_id) = self.workspace_action_id() else {
+            return;
+        };
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let Some(reorder) =
+            super::workspace_reorder::WorkspaceReorderState::start(snapshot, &target_id)
+        else {
+            return;
+        };
+        self.pending_workspace_highlight = None;
+        self.navigate_workspace_id = None;
+        self.chrome_drag = None;
+        self.workspace_press = None;
+        self.workspace_reorder = Some(reorder);
+        self.reveal_reorder_workspace = true;
+        self.mode = ClientShellMode::ReorderWorkspace;
+        outcome.repaint = true;
+    }
+
+    pub(super) fn cancel_workspace_reorder(&mut self, outcome: &mut ClientShellInput) {
+        self.workspace_reorder = None;
+        self.reveal_reorder_workspace = false;
+        self.mode = self.copy_or_terminal_mode();
+        outcome.repaint = true;
+    }
+
+    fn route_reorder_workspace_key(
+        &mut self,
+        key: &crate::input::TerminalKey,
+        outcome: &mut ClientShellInput,
+    ) {
+        let keybinds = &self.config.keybinds.keybinds;
+        let reorder_keys = &keybinds.reorder;
+        let cancel = if !reorder_keys.cancel.bindings.is_empty() {
+            reorder_keys.cancel.matches_direct_key(key) || self.config.keybinds.matches_prefix(key)
+        } else {
+            key.code == KeyCode::Esc
+                || is_ctrl_bracket_key(key)
+                || self.config.keybinds.matches_prefix(key)
+        };
+        if cancel {
+            self.cancel_workspace_reorder(outcome);
+            return;
+        }
+
+        let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
+        let confirm = if !reorder_keys.confirm.bindings.is_empty() {
+            reorder_keys.confirm.matches_direct_key(key)
+        } else {
+            code == KeyCode::Enter && modifiers.is_empty()
+        };
+        if confirm {
+            let method = self
+                .snapshot
+                .as_deref()
+                .zip(self.workspace_reorder.as_ref())
+                .and_then(|(snapshot, reorder)| reorder.commit_method(snapshot));
+            self.cancel_workspace_reorder(outcome);
+            if let Some(method) = method {
+                self.push_endpoint_method(method, outcome);
+            }
+            return;
+        }
+
+        let move_up = if !reorder_keys.up.bindings.is_empty() {
+            reorder_keys.up.matches_direct_key(key)
+        } else {
+            (code == KeyCode::Up && modifiers.is_empty())
+                || keybinds.navigate.workspace_up.matches_direct_key(key)
+        };
+        let move_down = if !reorder_keys.down.bindings.is_empty() {
+            reorder_keys.down.matches_direct_key(key)
+        } else {
+            (code == KeyCode::Down && modifiers.is_empty())
+                || keybinds.navigate.workspace_down.matches_direct_key(key)
+        };
+        let target_slot = if !reorder_keys.slot.is_empty() {
+            reorder_keys
+                .slot
+                .iter()
+                .find_map(|binding| binding.matched_index(key))
+        } else {
+            ('1'..='9').position(|digit| {
+                crate::config::terminal_key_matches_combo(
+                    key,
+                    (KeyCode::Char(digit), KeyModifiers::empty()),
+                )
+            })
+        };
+
+        let Some((snapshot, reorder)) = self
+            .snapshot
+            .as_deref()
+            .zip(self.workspace_reorder.as_mut())
+        else {
+            return;
+        };
+        let changed = if move_up {
+            reorder.step(snapshot, -1)
+        } else if move_down {
+            reorder.step(snapshot, 1)
+        } else if let Some(slot) = target_slot {
+            reorder.jump_to_slot(snapshot, slot)
+        } else {
+            false
+        };
+        if changed {
+            self.reveal_reorder_workspace = true;
+            outcome.repaint = true;
+        }
     }
 
     fn record_navigate_binding(

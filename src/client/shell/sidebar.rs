@@ -226,7 +226,10 @@ pub(crate) fn render_sidebar(
             .add_modifier(Modifier::BOLD),
     );
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let mut entries = workspace_entries(snapshot, state.collapsed_groups);
+    if let Some(reorder) = state.workspace_reorder {
+        reorder.apply_preview_entries(snapshot, &mut entries);
+    }
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -271,25 +274,35 @@ pub(crate) fn render_sidebar(
         body.height,
         *state.workspace_scroll,
     );
-    if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
-        if let Some(target) = entries
+    let reveal_reorder = !body.is_empty() && std::mem::take(state.reveal_reorder_workspace);
+    let reveal_focused = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
+    let reveal_target = if reveal_reorder {
+        state.workspace_reorder.and_then(|reorder| {
+            entries.iter().position(|entry| {
+                snapshot.workspaces[entry.index].workspace_id == reorder.source_workspace_id
+            })
+        })
+    } else if reveal_focused {
+        entries
             .iter()
             .position(|entry| snapshot.workspaces[entry.index].focused)
-        {
-            *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
-                &row_heights,
-                &gaps,
-                body.height,
-                *state.workspace_scroll,
-                target,
-            );
-            metrics = super::scroll::list_scroll_metrics(
-                &row_heights,
-                &gaps,
-                body.height,
-                *state.workspace_scroll,
-            );
-        }
+    } else {
+        None
+    };
+    if let Some(target) = reveal_target {
+        *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
+            &row_heights,
+            &gaps,
+            body.height,
+            *state.workspace_scroll,
+            target,
+        );
+        metrics = super::scroll::list_scroll_metrics(
+            &row_heights,
+            &gaps,
+            body.height,
+            *state.workspace_scroll,
+        );
     }
     hits.workspace_max_scroll = metrics.max_offset_from_bottom;
     hits.workspace_scroll_metrics = Some(metrics);
@@ -310,10 +323,14 @@ pub(crate) fn render_sidebar(
             break;
         }
         let rect = Rect::new(body.x, y, content_width, row_height);
-        let selected = state.selected_workspace_id.is_some_and(|target| {
-            target.matches(state.active_endpoint_id, &workspace.workspace_id)
-        });
-        let dragged = state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
+        let held = state
+            .workspace_reorder
+            .is_some_and(|reorder| reorder.holds_workspace(snapshot, &workspace.workspace_id));
+        let selected = held
+            || state.selected_workspace_id.is_some_and(|target| {
+                target.matches(state.active_endpoint_id, &workspace.workspace_id)
+            });
+        let dragged = held || state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
         if selected {
             buffer.set_style(rect, Style::default().bg(palette.selection_bg));
         } else if dragged {

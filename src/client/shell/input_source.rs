@@ -17,6 +17,7 @@ impl ClientShellState {
             self.mode,
             ClientShellMode::Prefix
                 | ClientShellMode::Navigate
+                | ClientShellMode::ReorderWorkspace
                 | ClientShellMode::Resize
                 | ClientShellMode::Copy
         )

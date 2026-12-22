@@ -282,14 +282,16 @@ pub(super) fn render_expanded(
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
-            rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
-                        endpoint: endpoint_index,
-                        entry,
-                    }),
-            );
+            let mut entries = super::sidebar::workspace_entries(snapshot, collapsed_groups);
+            if &endpoint.endpoint_id == state.active_endpoint_id {
+                if let Some(reorder) = state.workspace_reorder {
+                    reorder.apply_preview_entries(snapshot, &mut entries);
+                }
+            }
+            rows.extend(entries.into_iter().map(|entry| Row::Workspace {
+                endpoint: endpoint_index,
+                entry,
+            }));
         }
     }
     let body = Rect::new(
@@ -348,9 +350,10 @@ pub(super) fn render_expanded(
             _ => 0,
         })
         .collect::<Vec<_>>();
+    let reveal_reorder = !body.is_empty() && std::mem::take(state.reveal_reorder_workspace);
     let reveal_navigation = !body.is_empty() && std::mem::take(state.reveal_navigation_workspace);
     let reveal_focus = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
-    if reveal_navigation || reveal_focus {
+    if reveal_reorder || reveal_navigation || reveal_focus {
         let selected_row = rows.iter().position(|row| match row {
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
@@ -359,7 +362,12 @@ pub(super) fn render_expanded(
                     .as_deref()
                     .and_then(|snapshot| snapshot.workspaces.get(entry.index))
                     .is_some_and(|workspace| {
-                        if reveal_navigation {
+                        if reveal_reorder {
+                            &endpoint.endpoint_id == state.active_endpoint_id
+                                && state.workspace_reorder.is_some_and(|reorder| {
+                                    reorder.source_workspace_id == workspace.workspace_id
+                                })
+                        } else if reveal_navigation {
                             state.selected_workspace_id.is_some_and(|target| {
                                 target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                             })
@@ -465,9 +473,14 @@ pub(super) fn render_expanded(
                     rect.height,
                 );
                 let endpoint_active = &endpoint.endpoint_id == state.active_endpoint_id;
-                let selected = state.selected_workspace_id.is_some_and(|target| {
-                    target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
-                });
+                let held = endpoint_active
+                    && state.workspace_reorder.is_some_and(|reorder| {
+                        reorder.holds_workspace(snapshot, &workspace.workspace_id)
+                    });
+                let selected = held
+                    || state.selected_workspace_id.is_some_and(|target| {
+                        target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
+                    });
                 super::sidebar::render_workspace_rows(
                     buffer,
                     nested,
@@ -478,7 +491,7 @@ pub(super) fn render_expanded(
                     endpoint_active && workspace.focused,
                     selected,
                     state.selected_workspace_id.is_some(),
-                    false,
+                    held,
                     palette,
                 );
                 if endpoint.status != ClientEndpointStatus::Online {

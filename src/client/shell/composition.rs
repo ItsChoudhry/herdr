@@ -75,6 +75,8 @@ impl ClientShellState {
                 .filter(|_| valid_navigation_target)
                 .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
+            workspace_reorder: self.workspace_reorder.as_ref(),
+            reveal_reorder_workspace: &mut self.reveal_reorder_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
         };
@@ -154,9 +156,13 @@ impl ClientShellState {
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
-        if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
-            self.reveal_navigation_workspace = true;
-            self.reveal_mobile_workspace = true;
+        if self.last_composed_size != Some((cols, rows)) {
+            if self.mode == ClientShellMode::Navigate {
+                self.reveal_navigation_workspace = true;
+                self.reveal_mobile_workspace = true;
+            } else if self.mode == ClientShellMode::ReorderWorkspace {
+                self.reveal_reorder_workspace = true;
+            }
         }
         self.last_composed_size = Some((cols, rows));
         let valid_navigation_target = self.mode == ClientShellMode::Navigate
@@ -231,6 +237,8 @@ impl ClientShellState {
                     .filter(|_| valid_navigation_target)
                     .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
+                workspace_reorder: self.workspace_reorder.as_ref(),
+                reveal_reorder_workspace: &mut self.reveal_reorder_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
             },

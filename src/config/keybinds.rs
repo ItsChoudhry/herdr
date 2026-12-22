@@ -347,10 +347,20 @@ pub struct NavigateKeybinds {
     pub pane_right: ActionKeybinds,
 }
 
+#[derive(Debug, Clone)]
+pub struct ReorderWorkspaceKeybinds {
+    pub up: ActionKeybinds,
+    pub down: ActionKeybinds,
+    pub confirm: ActionKeybinds,
+    pub cancel: ActionKeybinds,
+    pub slot: Vec<IndexedKeybind>,
+}
+
 /// Parsed keybinds for Herdr actions.
 #[derive(Debug, Clone)]
 pub struct Keybinds {
     pub navigate: NavigateKeybinds,
+    pub reorder: ReorderWorkspaceKeybinds,
     pub help: ActionKeybinds,
     pub settings: ActionKeybinds,
     pub new_workspace: ActionKeybinds,
@@ -359,6 +369,7 @@ pub struct Keybinds {
     pub remove_worktree: ActionKeybinds,
     pub rename_workspace: ActionKeybinds,
     pub close_workspace: ActionKeybinds,
+    pub reorder_workspace: ActionKeybinds,
     pub workspace_picker: ActionKeybinds,
     pub goto: ActionKeybinds,
     pub detach: ActionKeybinds,
@@ -517,6 +528,8 @@ impl Config {
         let mut navigate_registry = BindingRegistry::new(prefix_keys.clone(), prefix_source);
         navigate_registry.reserve_prefix_keys("keys.prefix", prefix_source);
         reserve_navigate_runtime_keys(&mut navigate_registry);
+        let mut reorder_registry = BindingRegistry::new(prefix_keys.clone(), prefix_source);
+        reorder_registry.reserve_prefix_keys("keys.prefix", prefix_source);
         let prefix = prefix_keys;
 
         macro_rules! empty_action {
@@ -534,6 +547,13 @@ impl Config {
                 pane_up: empty_action!(),
                 pane_right: empty_action!(),
             },
+            reorder: ReorderWorkspaceKeybinds {
+                up: empty_action!(),
+                down: empty_action!(),
+                confirm: empty_action!(),
+                cancel: empty_action!(),
+                slot: Vec::new(),
+            },
             help: empty_action!(),
             settings: empty_action!(),
             new_workspace: empty_action!(),
@@ -542,6 +562,7 @@ impl Config {
             remove_worktree: empty_action!(),
             rename_workspace: empty_action!(),
             close_workspace: empty_action!(),
+            reorder_workspace: empty_action!(),
             workspace_picker: empty_action!(),
             goto: empty_action!(),
             detach: empty_action!(),
@@ -647,6 +668,33 @@ impl Config {
                 }
             };
         }
+        macro_rules! apply_reorder {
+            ($target:expr, $field:ident, $source:expr) => {
+                if field_source!($field) == $source {
+                    $target = parse_reorder_bindings(
+                        concat!("keys.", stringify!($field)),
+                        &self.keys.$field,
+                        &mut reorder_registry,
+                        &mut diagnostics,
+                        $source,
+                    );
+                }
+            };
+        }
+        macro_rules! apply_reorder_indexed {
+            ($target:expr, $field:ident, $source:expr) => {
+                if field_source!($field) == $source {
+                    $target = parse_indexed_bindings_with(
+                        concat!("keys.", stringify!($field)),
+                        &self.keys.$field,
+                        &mut reorder_registry,
+                        &mut diagnostics,
+                        $source,
+                        true,
+                    );
+                }
+            };
+        }
 
         for source in [BindingSource::User, BindingSource::Default] {
             apply_navigate!(
@@ -671,6 +719,12 @@ impl Config {
             apply_action!(keybinds.remove_worktree, remove_worktree, source);
             apply_action!(keybinds.rename_workspace, rename_workspace, source);
             apply_action!(keybinds.close_workspace, close_workspace, source);
+            apply_action!(keybinds.reorder_workspace, reorder_workspace, source);
+            apply_reorder!(keybinds.reorder.up, reorder_workspace_up, source);
+            apply_reorder!(keybinds.reorder.down, reorder_workspace_down, source);
+            apply_reorder!(keybinds.reorder.confirm, reorder_workspace_confirm, source);
+            apply_reorder!(keybinds.reorder.cancel, reorder_workspace_cancel, source);
+            apply_reorder_indexed!(keybinds.reorder.slot, reorder_workspace_slot, source);
             apply_action!(keybinds.workspace_picker, workspace_picker, source);
             apply_action!(keybinds.goto, goto, source);
             apply_action!(keybinds.detach, detach, source);
@@ -900,6 +954,27 @@ fn parse_navigate_bindings(
     diagnostics: &mut Vec<String>,
     source: BindingSource,
 ) -> ActionKeybinds {
+    parse_modal_bindings(field, config, registry, diagnostics, source, false)
+}
+
+fn parse_reorder_bindings(
+    field: &'static str,
+    config: &BindingConfig,
+    registry: &mut BindingRegistry,
+    diagnostics: &mut Vec<String>,
+    source: BindingSource,
+) -> ActionKeybinds {
+    parse_modal_bindings(field, config, registry, diagnostics, source, true)
+}
+
+fn parse_modal_bindings(
+    field: &'static str,
+    config: &BindingConfig,
+    registry: &mut BindingRegistry,
+    diagnostics: &mut Vec<String>,
+    source: BindingSource,
+    allow_esc: bool,
+) -> ActionKeybinds {
     let mut bindings = Vec::new();
     for raw in config.values() {
         let raw = raw.trim();
@@ -908,7 +983,7 @@ fn parse_navigate_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
-                if reject_navigate_binding(field, &binding, registry, diagnostics, source) {
+                if reject_modal_binding(field, &binding, registry, diagnostics, source, allow_esc) {
                     continue;
                 }
                 registry.register(&binding, field, source);
@@ -936,6 +1011,17 @@ fn parse_indexed_bindings(
     diagnostics: &mut Vec<String>,
     source: BindingSource,
 ) -> Vec<IndexedKeybind> {
+    parse_indexed_bindings_with(field, config, registry, diagnostics, source, false)
+}
+
+fn parse_indexed_bindings_with(
+    field: &'static str,
+    config: &BindingConfig,
+    registry: &mut BindingRegistry,
+    diagnostics: &mut Vec<String>,
+    source: BindingSource,
+    modal: bool,
+) -> Vec<IndexedKeybind> {
     let mut bindings = Vec::new();
     for raw in config.values() {
         let raw = raw.trim();
@@ -944,7 +1030,15 @@ fn parse_indexed_bindings(
         }
         match parse_binding_string(raw) {
             Some(ParsedBinding::Single(binding)) => {
-                push_indexed_binding(field, binding, registry, diagnostics, source, &mut bindings);
+                push_indexed_binding(
+                    field,
+                    binding,
+                    registry,
+                    diagnostics,
+                    source,
+                    modal,
+                    &mut bindings,
+                );
             }
             Some(ParsedBinding::Range(range)) => {
                 for binding in range {
@@ -954,6 +1048,7 @@ fn parse_indexed_bindings(
                         registry,
                         diagnostics,
                         source,
+                        modal,
                         &mut bindings,
                     );
                 }
@@ -974,6 +1069,7 @@ fn push_indexed_binding(
     registry: &mut BindingRegistry,
     diagnostics: &mut Vec<String>,
     source: BindingSource,
+    modal: bool,
     bindings: &mut Vec<IndexedKeybind>,
 ) {
     if !matches!(binding.trigger.combo().0, KeyCode::Char('1'..='9')) {
@@ -985,7 +1081,12 @@ fn push_indexed_binding(
         diagnostics.push(diag);
         return;
     }
-    if reject_binding(field, &binding, registry, diagnostics, source) {
+    let rejected = if modal {
+        reject_modal_binding(field, &binding, registry, diagnostics, source, true)
+    } else {
+        reject_binding(field, &binding, registry, diagnostics, source)
+    };
+    if rejected {
         return;
     }
     registry.register(&binding, field, source);
@@ -1035,16 +1136,18 @@ fn append_legacy_indexed_bindings(
     }
 }
 
-fn reject_navigate_binding(
+fn reject_modal_binding(
     field: &str,
     binding: &ResolvedBinding,
     registry: &BindingRegistry,
     diagnostics: &mut Vec<String>,
     source: BindingSource,
+    allow_esc: bool,
 ) -> bool {
+    let mode_name = if allow_esc { "reorder" } else { "navigate" };
     if binding.trigger.is_prefix() {
         let diag = format!(
-            "navigate keybinding must not include prefix: {field} = {:?}; disabling binding",
+            "{mode_name} keybinding must not include prefix: {field} = {:?}; disabling binding",
             binding.label
         );
         warn!(message = %diag, "config diagnostic");
@@ -1052,7 +1155,7 @@ fn reject_navigate_binding(
         return true;
     }
 
-    if matches!(normalize_key_combo(binding.trigger.combo()).0, KeyCode::Esc) {
+    if !allow_esc && matches!(normalize_key_combo(binding.trigger.combo()).0, KeyCode::Esc) {
         let diag = format!(
             "navigate keybinding cannot use esc: {field} = {:?}; disabling binding",
             binding.label
@@ -2573,5 +2676,77 @@ width = "80%"
             .collect_diagnostics()
             .iter()
             .any(|diag| diag.contains("popup size on non-popup custom command")));
+    }
+
+    #[test]
+    fn workspace_reorder_keybinds_default_unset_and_custom_bindings_resolve() {
+        let defaults = Config::default();
+        assert!(!defaults.keys.reorder_workspace.has_values());
+        assert!(!defaults.keys.reorder_workspace_up.has_values());
+        assert!(!defaults.keys.reorder_workspace_down.has_values());
+        assert!(!defaults.keys.reorder_workspace_confirm.has_values());
+        assert!(!defaults.keys.reorder_workspace_cancel.has_values());
+        assert!(!defaults.keys.reorder_workspace_slot.has_values());
+
+        let default_keybinds = defaults.keybinds();
+        assert!(default_keybinds.reorder_workspace.bindings.is_empty());
+        assert!(default_keybinds.reorder.up.bindings.is_empty());
+        assert!(default_keybinds.reorder.down.bindings.is_empty());
+        assert!(default_keybinds.reorder.confirm.bindings.is_empty());
+        assert!(default_keybinds.reorder.cancel.bindings.is_empty());
+        assert!(default_keybinds.reorder.slot.is_empty());
+
+        let custom: Config = toml::from_str(
+            r#"
+[keys]
+reorder_workspace = "prefix+m"
+reorder_workspace_up = "k"
+reorder_workspace_down = "j"
+reorder_workspace_confirm = "space"
+reorder_workspace_cancel = "q"
+reorder_workspace_slot = "alt+1..9"
+"#,
+        )
+        .unwrap();
+        assert!(custom.collect_diagnostics().is_empty());
+        let kb = custom.keybinds();
+        assert!(kb
+            .reorder_workspace
+            .matches_prefix_key(&TerminalKey::new(KeyCode::Char('m'), KeyModifiers::empty())));
+        assert!(matches!(
+            crate::input::resolve_prefix_binding(
+                &kb,
+                &TerminalKey::new(KeyCode::Char('m'), KeyModifiers::empty()),
+            ),
+            Some(crate::input::KeybindMatch::Action(
+                crate::input::KeybindAction::ReorderWorkspace
+            ))
+        ));
+        assert!(kb
+            .reorder
+            .up
+            .matches_direct_key(&TerminalKey::new(KeyCode::Char('k'), KeyModifiers::empty())));
+        assert!(kb
+            .reorder
+            .down
+            .matches_direct_key(&TerminalKey::new(KeyCode::Char('j'), KeyModifiers::empty())));
+        assert!(kb
+            .reorder
+            .confirm
+            .matches_direct_key(&TerminalKey::new(KeyCode::Char(' '), KeyModifiers::empty())));
+        assert!(kb
+            .reorder
+            .cancel
+            .matches_direct_key(&TerminalKey::new(KeyCode::Char('q'), KeyModifiers::empty())));
+        assert_eq!(kb.reorder.slot.len(), 9);
+        assert_eq!(
+            kb.reorder.slot[2]
+                .matched_index(&TerminalKey::new(KeyCode::Char('3'), KeyModifiers::ALT)),
+            Some(2)
+        );
+
+        let profile_toml = custom.local_keybindings_profile_toml().unwrap();
+        assert!(profile_toml.contains("reorder_workspace = \"prefix+m\""));
+        assert!(profile_toml.contains("reorder_workspace_slot = \"alt+1..9\""));
     }
 }
