@@ -589,91 +589,11 @@ impl ClientShellState {
         source_workspace_id: &str,
         before_workspace_id: Option<&str>,
     ) -> Option<crate::api::schema::Method> {
-        let snapshot = self.snapshot.as_deref()?;
-        let source = snapshot
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.workspace_id == source_workspace_id)?;
-        if source
-            .worktree
-            .as_ref()
-            .is_some_and(|worktree| worktree.is_linked_worktree)
-        {
-            return None;
-        }
-        if before_workspace_id == Some(source_workspace_id) {
-            return None;
-        }
-        let roots = snapshot
-            .workspaces
-            .iter()
-            .filter(|workspace| {
-                !workspace
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| worktree.is_linked_worktree)
-            })
-            .collect::<Vec<_>>();
-        let source_position = roots
-            .iter()
-            .position(|workspace| workspace.workspace_id == source_workspace_id)?;
-        let remaining = roots
-            .iter()
-            .copied()
-            .filter(|workspace| workspace.workspace_id != source_workspace_id)
-            .collect::<Vec<_>>();
-        let insert_position = match before_workspace_id {
-            Some(target) => remaining
-                .iter()
-                .position(|workspace| workspace.workspace_id == target)?,
-            None => remaining.len(),
-        };
-        if source.worktree.is_none() && insert_position == source_position {
-            return None;
-        }
-
-        if let Some(worktree) = source.worktree.as_ref() {
-            let workspace_ids = std::iter::once(source.workspace_id.clone())
-                .chain(
-                    snapshot
-                        .workspaces
-                        .iter()
-                        .filter(|workspace| workspace.workspace_id != source.workspace_id)
-                        .filter(|workspace| {
-                            workspace
-                                .worktree
-                                .as_ref()
-                                .is_some_and(|candidate| candidate.key == worktree.key)
-                        })
-                        .map(|workspace| workspace.workspace_id.clone()),
-                )
-                .collect::<Vec<_>>();
-            if before_workspace_id.is_some_and(|target| workspace_ids.iter().any(|id| id == target))
-            {
-                return None;
-            }
-            Some(crate::api::schema::Method::WorkspaceMoveBlock(
-                crate::api::schema::WorkspaceMoveBlockParams {
-                    workspace_ids,
-                    before_workspace_id: before_workspace_id.map(str::to_owned),
-                },
-            ))
-        } else {
-            let insert_index = before_workspace_id
-                .and_then(|target| {
-                    snapshot
-                        .workspaces
-                        .iter()
-                        .position(|workspace| workspace.workspace_id == target)
-                })
-                .unwrap_or(snapshot.workspaces.len());
-            Some(crate::api::schema::Method::WorkspaceMove(
-                crate::api::schema::WorkspaceMoveParams {
-                    workspace_id: source.workspace_id.clone(),
-                    insert_index,
-                },
-            ))
-        }
+        super::workspace_reorder::plan_workspace_move_before(
+            self.snapshot.as_deref()?,
+            source_workspace_id,
+            before_workspace_id,
+        )
     }
 
     /// Routes mouse input through overlays, shell controls, and pane interactions.
