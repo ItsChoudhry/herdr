@@ -4,7 +4,7 @@ use clap::{Arg, ArgMatches, Command};
 
 use crate::api::schema::workspaces::{
     WorkspaceCloseProjection, WorkspaceCreateProjection, WorkspaceMetadataProjection,
-    WorkspaceRenameProjection,
+    WorkspaceMoveBlockProjection, WorkspaceMoveProjection, WorkspaceRenameProjection,
 };
 use crate::api::schema::{EmptyParams, Method, Request, WorkspaceTarget};
 
@@ -15,6 +15,32 @@ pub(crate) use super::projection::{boolean, optional_text};
 pub(crate) fn workspace_id() -> Input<String> {
     Input::positional("workspace_id", 0, |slot, value| {
         *slot = super::normalize_workspace_id(value);
+        Ok(())
+    })
+}
+
+pub(crate) fn workspace_ids() -> Input<Vec<String>> {
+    Input::positional("workspace_ids", 0, |slot: &mut Vec<String>, value| {
+        slot.push(super::normalize_workspace_id(value));
+        Ok(())
+    })
+    .value_name("WORKSPACE_ID")
+    .configure(|arg| arg.num_args(1..).allow_hyphen_values(false))
+}
+
+pub(crate) fn insert_index() -> Input<usize> {
+    Input::value("index", "N", |slot, value| {
+        *slot = value
+            .parse::<usize>()
+            .map_err(|_| ParseError::Usage(format!("invalid value for --index: {value}")))?;
+        Ok(())
+    })
+    .required()
+}
+
+pub(crate) fn before_workspace_id() -> Input<Option<String>> {
+    Input::value("before", "WORKSPACE_ID", |slot, value| {
+        *slot = Some(super::normalize_workspace_id(value));
         Ok(())
     })
 }
@@ -125,7 +151,7 @@ impl Leaf {
     }
 }
 
-pub(crate) const LEAVES: [Leaf; 7] = [
+pub(crate) const LEAVES: [Leaf; 9] = [
     Leaf {
         name: "list",
         about: "List workspaces",
@@ -172,6 +198,24 @@ pub(crate) const LEAVES: [Leaf; 7] = [
         arguments: WorkspaceRenameProjection::arguments,
         method: |matches| {
             WorkspaceRenameProjection::from_matches(matches).map(Method::WorkspaceRename)
+        },
+    },
+    Leaf {
+        name: "move",
+        about: "Move a workspace to an index",
+        id: "cli:workspace:move",
+        quiet: false,
+        arguments: WorkspaceMoveProjection::arguments,
+        method: |matches| WorkspaceMoveProjection::from_matches(matches).map(Method::WorkspaceMove),
+    },
+    Leaf {
+        name: "move-block",
+        about: "Move a block of workspaces",
+        id: "cli:workspace:move_block",
+        quiet: false,
+        arguments: WorkspaceMoveBlockProjection::arguments,
+        method: |matches| {
+            WorkspaceMoveBlockProjection::from_matches(matches).map(Method::WorkspaceMoveBlock)
         },
     },
     Leaf {
@@ -343,5 +387,134 @@ mod tests {
         assert!(
             matches!(request("create", &["--env", "=value"]), Err(ParseError::Usage(message)) if message == "env key must not be empty")
         );
+    }
+
+    #[test]
+    fn workspace_projection_move_parses_id_and_index() {
+        assert_eq!(
+            serde_json::to_value(request("move", &["2", "--index", "0"]).unwrap()).unwrap(),
+            serde_json::json!({
+                "id": "cli:workspace:move",
+                "method": "workspace.move",
+                "params": {
+                    "workspace_id": super::super::normalize_workspace_id("2"),
+                    "insert_index": 0
+                }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(request("move", &["ws_2", "--index=3"]).unwrap()).unwrap(),
+            serde_json::json!({
+                "id": "cli:workspace:move",
+                "method": "workspace.move",
+                "params": {
+                    "workspace_id": "ws_2",
+                    "insert_index": 3
+                }
+            })
+        );
+        assert!(matches!(
+            request("move", &["ws_2"]),
+            Err(ParseError::Clap(error))
+                if error.kind() == clap::error::ErrorKind::MissingRequiredArgument
+                    && error.exit_code() == 2
+        ));
+        assert!(matches!(
+            request("move", &["--index", "0"]),
+            Err(ParseError::Clap(error))
+                if error.kind() == clap::error::ErrorKind::MissingRequiredArgument
+                    && error.exit_code() == 2
+        ));
+        assert!(matches!(
+            request("move", &["ws_2", "--index"]),
+            Err(ParseError::Clap(error)) if error.exit_code() == 2
+        ));
+        for bad in ["bad", "-1"] {
+            assert!(
+                matches!(
+                    request("move", &["ws_2", "--index", bad]),
+                    Err(ParseError::Io(_)) | Err(ParseError::Usage(_)) | Err(ParseError::Clap(_))
+                ),
+                "expected error for --index {bad}"
+            );
+            if let Err(ParseError::Clap(error)) = request("move", &["ws_2", "--index", bad]) {
+                assert_eq!(error.exit_code(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_projection_move_block_parses_ids_and_optional_before() {
+        assert_eq!(
+            serde_json::to_value(
+                request("move-block", &["ws_1", "ws_2", "--before", "ws_4"]).unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({
+                "id": "cli:workspace:move_block",
+                "method": "workspace.move_block",
+                "params": {
+                    "workspace_ids": ["ws_1", "ws_2"],
+                    "before_workspace_id": "ws_4"
+                }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(
+                request("move-block", &["--before", "ws_4", "ws_1", "ws_2"]).unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({
+                "id": "cli:workspace:move_block",
+                "method": "workspace.move_block",
+                "params": {
+                    "workspace_ids": ["ws_1", "ws_2"],
+                    "before_workspace_id": "ws_4"
+                }
+            })
+        );
+        let without_before =
+            serde_json::to_value(request("move-block", &["ws_1", "ws_2"]).unwrap()).unwrap();
+        assert_eq!(
+            without_before,
+            serde_json::json!({
+                "id": "cli:workspace:move_block",
+                "method": "workspace.move_block",
+                "params": {
+                    "workspace_ids": ["ws_1", "ws_2"]
+                }
+            })
+        );
+        assert!(!without_before["params"]
+            .as_object()
+            .unwrap()
+            .contains_key("before_workspace_id"));
+        assert_eq!(
+            serde_json::to_value(request("move-block", &["2", "3", "--before=5"]).unwrap())
+                .unwrap(),
+            serde_json::json!({
+                "id": "cli:workspace:move_block",
+                "method": "workspace.move_block",
+                "params": {
+                    "workspace_ids": [
+                        super::super::normalize_workspace_id("2"),
+                        super::super::normalize_workspace_id("3")
+                    ],
+                    "before_workspace_id": super::super::normalize_workspace_id("5")
+                }
+            })
+        );
+        for missing in [&[][..], &["--before", "ws_4"][..]] {
+            assert!(
+                matches!(
+                    request("move-block", missing),
+                    Err(ParseError::Clap(error))
+                        if error.kind() == clap::error::ErrorKind::MissingRequiredArgument
+                            && error.exit_code() == 2
+                ),
+                "expected missing workspace_ids error for {missing:?}"
+            );
+        }
+        command().debug_assert();
     }
 }
