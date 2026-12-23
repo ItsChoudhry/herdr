@@ -971,15 +971,12 @@ impl ClientShellState {
         self.chrome_drag = None;
         self.workspace_press = None;
         self.workspace_reorder = Some(reorder);
-        self.reveal_reorder_workspace = true;
         self.mode = ClientShellMode::ReorderWorkspace;
         outcome.repaint = true;
     }
 
     pub(super) fn cancel_workspace_reorder(&mut self, outcome: &mut ClientShellInput) {
-        self.workspace_reorder = None;
-        self.reveal_reorder_workspace = false;
-        self.mode = self.copy_or_terminal_mode();
+        self.clear_workspace_reorder();
         outcome.repaint = true;
     }
 
@@ -988,27 +985,16 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) {
-        let keybinds = &self.config.keybinds.keybinds;
-        let reorder_keys = &keybinds.reorder;
-        let cancel = if !reorder_keys.cancel.bindings.is_empty() {
-            reorder_keys.cancel.matches_direct_key(key) || self.config.keybinds.matches_prefix(key)
-        } else {
-            key.code == KeyCode::Esc
-                || is_ctrl_bracket_key(key)
-                || self.config.keybinds.matches_prefix(key)
-        };
-        if cancel {
+        if key.code == KeyCode::Esc
+            || is_ctrl_bracket_key(key)
+            || self.config.keybinds.matches_prefix(key)
+        {
             self.cancel_workspace_reorder(outcome);
             return;
         }
 
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
-        let confirm = if !reorder_keys.confirm.bindings.is_empty() {
-            reorder_keys.confirm.matches_direct_key(key)
-        } else {
-            code == KeyCode::Enter && modifiers.is_empty()
-        };
-        if confirm {
+        if code == KeyCode::Enter && modifiers.is_empty() {
             let method = self
                 .snapshot
                 .as_deref()
@@ -1021,31 +1007,17 @@ impl ClientShellState {
             return;
         }
 
-        let move_up = if !reorder_keys.up.bindings.is_empty() {
-            reorder_keys.up.matches_direct_key(key)
-        } else {
-            (code == KeyCode::Up && modifiers.is_empty())
-                || keybinds.navigate.workspace_up.matches_direct_key(key)
-        };
-        let move_down = if !reorder_keys.down.bindings.is_empty() {
-            reorder_keys.down.matches_direct_key(key)
-        } else {
-            (code == KeyCode::Down && modifiers.is_empty())
-                || keybinds.navigate.workspace_down.matches_direct_key(key)
-        };
-        let target_slot = if !reorder_keys.slot.is_empty() {
-            reorder_keys
-                .slot
-                .iter()
-                .find_map(|binding| binding.matched_index(key))
-        } else {
-            ('1'..='9').position(|digit| {
-                crate::config::terminal_key_matches_combo(
-                    key,
-                    (KeyCode::Char(digit), KeyModifiers::empty()),
-                )
-            })
-        };
+        let navigate = &self.config.keybinds.keybinds.navigate;
+        let move_up = (code == KeyCode::Up && modifiers.is_empty())
+            || navigate.workspace_up.matches_direct_key(key);
+        let move_down = (code == KeyCode::Down && modifiers.is_empty())
+            || navigate.workspace_down.matches_direct_key(key);
+        let target_slot = ('1'..='9').position(|digit| {
+            crate::config::terminal_key_matches_combo(
+                key,
+                (KeyCode::Char(digit), KeyModifiers::empty()),
+            )
+        });
 
         let Some((snapshot, reorder)) = self
             .snapshot
@@ -1064,7 +1036,6 @@ impl ClientShellState {
             false
         };
         if changed {
-            self.reveal_reorder_workspace = true;
             outcome.repaint = true;
         }
     }

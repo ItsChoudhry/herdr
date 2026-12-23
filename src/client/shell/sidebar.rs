@@ -12,6 +12,19 @@ fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
     }
 }
 
+pub(in crate::client::shell) fn collapsed_workspace_indices(
+    snapshot: &ClientShellSnapshot,
+    workspace_reorder: Option<&super::workspace_reorder::WorkspaceReorderState>,
+) -> Vec<usize> {
+    if let Some(reorder) = workspace_reorder {
+        let mut entries = workspace_entries(snapshot, &HashSet::new());
+        reorder.apply_preview_entries(snapshot, &mut entries);
+        entries.into_iter().map(|entry| entry.index).collect()
+    } else {
+        (0..snapshot.workspaces.len()).collect()
+    }
+}
+
 pub(in crate::client::shell) fn workspace_active_background(
     palette: &Palette,
     navigating: bool,
@@ -50,26 +63,32 @@ pub(crate) fn render_collapsed_sidebar(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     selected_workspace_id: Option<&str>,
+    workspace_reorder: Option<&super::workspace_reorder::WorkspaceReorderState>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
     let selection_background = workspace_selection_background(palette);
-    let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
+    let active_background = workspace_active_background(
+        palette,
+        selected_workspace_id.is_some() || workspace_reorder.is_some(),
+    );
     render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
-    for (index, workspace) in snapshot
-        .workspaces
-        .iter()
+    let indices = collapsed_workspace_indices(snapshot, workspace_reorder);
+    for (index, workspace_index) in indices
+        .into_iter()
         .take(workspace_area.height as usize)
         .enumerate()
     {
+        let workspace = &snapshot.workspaces[workspace_index];
         let rect = Rect::new(
             workspace_area.x,
             workspace_area.y + index as u16,
             workspace_area.width,
             1,
         );
-        let selected = selected_workspace_id == Some(workspace.workspace_id.as_str());
+        let selected = workspace_reorder.is_some_and(|reorder| reorder.holds_workspace(workspace))
+            || selected_workspace_id == Some(workspace.workspace_id.as_str());
         if selected {
             buffer.set_style(rect, Style::default().bg(selection_background));
         } else if workspace.focused {
@@ -227,7 +246,7 @@ pub(crate) fn render_sidebar(
     );
 
     let mut entries = workspace_entries(snapshot, state.collapsed_groups);
-    if let Some(reorder) = state.workspace_reorder {
+    if let Some(reorder) = state.workspace_reorder.as_deref() {
         reorder.apply_preview_entries(snapshot, &mut entries);
     }
     let body = Rect::new(
@@ -274,10 +293,14 @@ pub(crate) fn render_sidebar(
         body.height,
         *state.workspace_scroll,
     );
-    let reveal_reorder = !body.is_empty() && std::mem::take(state.reveal_reorder_workspace);
+    let reveal_reorder = !body.is_empty()
+        && state
+            .workspace_reorder
+            .as_deref_mut()
+            .is_some_and(|reorder| std::mem::take(&mut reorder.reveal));
     let reveal_focused = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
     let reveal_target = if reveal_reorder {
-        state.workspace_reorder.and_then(|reorder| {
+        state.workspace_reorder.as_deref().and_then(|reorder| {
             entries.iter().position(|entry| {
                 snapshot.workspaces[entry.index].workspace_id == reorder.source_workspace_id
             })
@@ -325,19 +348,13 @@ pub(crate) fn render_sidebar(
         let rect = Rect::new(body.x, y, content_width, row_height);
         let held = state
             .workspace_reorder
-            .is_some_and(|reorder| reorder.holds_workspace(snapshot, &workspace.workspace_id));
+            .as_deref()
+            .is_some_and(|reorder| reorder.holds_workspace(workspace));
         let selected = held
             || state.selected_workspace_id.is_some_and(|target| {
                 target.matches(state.active_endpoint_id, &workspace.workspace_id)
             });
         let dragged = held || state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
-        if selected {
-            buffer.set_style(rect, Style::default().bg(palette.selection_bg));
-        } else if dragged {
-            buffer.set_style(rect, Style::default().bg(palette.surface1));
-        } else if workspace.focused {
-            buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
-        }
         render_workspace_rows(
             buffer,
             rect,
@@ -347,7 +364,7 @@ pub(crate) fn render_sidebar(
             rows,
             workspace.focused,
             selected,
-            state.selected_workspace_id.is_some(),
+            state.selected_workspace_id.is_some() || state.workspace_reorder.is_some(),
             dragged,
             palette,
         );
@@ -482,23 +499,7 @@ pub(crate) fn workspace_entries(
             members.entry(&worktree.key).or_default().push(index);
         }
     }
-    let grouped = members
-        .iter()
-        .filter(|(_, indices)| {
-            indices.iter().any(|index| {
-                snapshot.workspaces[*index]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| worktree.is_linked_worktree)
-            }) && indices.iter().any(|index| {
-                snapshot.workspaces[*index]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| !worktree.is_linked_worktree)
-            })
-        })
-        .map(|(key, _)| *key)
-        .collect::<HashSet<_>>();
+    let grouped = super::workspace_reorder::grouped_worktree_keys(snapshot);
     let mut emitted = HashSet::<&str>::new();
     let mut entries = Vec::new();
     for (index, workspace) in snapshot.workspaces.iter().enumerate() {

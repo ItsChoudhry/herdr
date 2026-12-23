@@ -75,8 +75,7 @@ impl ClientShellState {
                 .filter(|_| valid_navigation_target)
                 .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
-            workspace_reorder: self.workspace_reorder.as_ref(),
-            reveal_reorder_workspace: &mut self.reveal_reorder_workspace,
+            workspace_reorder: self.workspace_reorder.as_mut(),
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
         };
@@ -160,8 +159,8 @@ impl ClientShellState {
             if self.mode == ClientShellMode::Navigate {
                 self.reveal_navigation_workspace = true;
                 self.reveal_mobile_workspace = true;
-            } else if self.mode == ClientShellMode::ReorderWorkspace {
-                self.reveal_reorder_workspace = true;
+            } else if let Some(reorder) = self.workspace_reorder.as_mut() {
+                reorder.reveal = true;
             }
         }
         self.last_composed_size = Some((cols, rows));
@@ -237,8 +236,7 @@ impl ClientShellState {
                     .filter(|_| valid_navigation_target)
                     .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
-                workspace_reorder: self.workspace_reorder.as_ref(),
-                reveal_reorder_workspace: &mut self.reveal_reorder_workspace,
+                workspace_reorder: self.workspace_reorder.as_mut(),
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
             },

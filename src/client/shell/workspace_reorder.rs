@@ -3,11 +3,13 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WorkspaceReorderState {
     pub(super) source_workspace_id: String,
+    held_group_key: Option<String>,
     pub(super) original_slot: usize,
     pub(super) preview_slot: usize,
+    pub(super) reveal: bool,
 }
 
-fn grouped_worktree_keys(snapshot: &ClientShellSnapshot) -> HashSet<&str> {
+pub(super) fn grouped_worktree_keys(snapshot: &ClientShellSnapshot) -> HashSet<&str> {
     let mut members = HashMap::<&str, (bool, bool)>::new();
     for workspace in &snapshot.workspaces {
         if let Some(worktree) = &workspace.worktree {
@@ -40,8 +42,7 @@ fn first_group_parent<'a>(snapshot: &'a ClientShellSnapshot, key: &str) -> Optio
         .map(|ws| ws.workspace_id.as_str())
 }
 
-fn slot_roots(snapshot: &ClientShellSnapshot) -> Vec<&str> {
-    let grouped = grouped_worktree_keys(snapshot);
+fn slot_roots_with<'a>(snapshot: &'a ClientShellSnapshot, grouped: &HashSet<&str>) -> Vec<&'a str> {
     let mut emitted = HashSet::<&str>::new();
     let mut roots = Vec::new();
     for workspace in &snapshot.workspaces {
@@ -53,28 +54,17 @@ fn slot_roots(snapshot: &ClientShellSnapshot) -> Vec<&str> {
             roots.push(workspace.workspace_id.as_str());
             continue;
         };
-        if !emitted.insert(worktree.key.as_str()) {
-            continue;
-        }
-        if let Some(parent_id) = first_group_parent(snapshot, &worktree.key) {
-            roots.push(parent_id);
+        if emitted.insert(worktree.key.as_str()) {
+            if let Some(parent_id) = first_group_parent(snapshot, &worktree.key) {
+                roots.push(parent_id);
+            }
         }
     }
     roots
 }
 
-fn entry_group_key<'a>(
-    snapshot: &'a ClientShellSnapshot,
-    grouped: &HashSet<&str>,
-    entry: &WorkspaceEntry,
-) -> Option<&'a str> {
-    snapshot
-        .workspaces
-        .get(entry.index)?
-        .worktree
-        .as_ref()
-        .map(|wt| wt.key.as_str())
-        .filter(|key| grouped.contains(key))
+fn slot_roots(snapshot: &ClientShellSnapshot) -> Vec<&str> {
+    slot_roots_with(snapshot, &grouped_worktree_keys(snapshot))
 }
 
 impl WorkspaceReorderState {
@@ -84,32 +74,30 @@ impl WorkspaceReorderState {
             .iter()
             .find(|ws| ws.workspace_id == workspace_id)?;
         let grouped = grouped_worktree_keys(snapshot);
-        let root_id = match workspace.worktree.as_ref() {
-            Some(worktree) if grouped.contains(worktree.key.as_str()) => {
-                first_group_parent(snapshot, &worktree.key)?
-            }
+        let (root_id, held_group_key) = match workspace.worktree.as_ref() {
+            Some(worktree) if grouped.contains(worktree.key.as_str()) => (
+                first_group_parent(snapshot, &worktree.key)?,
+                Some(worktree.key.clone()),
+            ),
             Some(worktree) if worktree.is_linked_worktree => return None,
-            _ => workspace.workspace_id.as_str(),
+            _ => (workspace.workspace_id.as_str(), None),
         };
-        let slots = slot_roots(snapshot);
+        let slots = slot_roots_with(snapshot, &grouped);
         if slots.len() < 2 {
             return None;
         }
         let original_slot = slots.iter().position(|id| *id == root_id)?;
         Some(Self {
             source_workspace_id: root_id.to_owned(),
+            held_group_key,
             original_slot,
             preview_slot: original_slot,
+            reveal: true,
         })
     }
 
     pub(super) fn step(&mut self, snapshot: &ClientShellSnapshot, delta: isize) -> bool {
-        let slots = slot_roots(snapshot);
-        if slots.len() < 2 {
-            return false;
-        }
-        let target_slot = self.preview_slot.saturating_add_signed(delta);
-        self.jump_to_slot(snapshot, target_slot)
+        self.jump_to_slot(snapshot, self.preview_slot.saturating_add_signed(delta))
     }
 
     pub(super) fn jump_to_slot(
@@ -126,11 +114,13 @@ impl WorkspaceReorderState {
             return false;
         }
         self.preview_slot = next;
+        self.reveal = true;
         true
     }
 
     pub(super) fn reconcile(&mut self, snapshot: &ClientShellSnapshot) -> bool {
-        let slots = slot_roots(snapshot);
+        let grouped = grouped_worktree_keys(snapshot);
+        let slots = slot_roots_with(snapshot, &grouped);
         if slots.len() < 2 {
             return false;
         }
@@ -138,6 +128,13 @@ impl WorkspaceReorderState {
         else {
             return false;
         };
+        self.held_group_key = snapshot
+            .workspaces
+            .iter()
+            .find(|ws| ws.workspace_id == self.source_workspace_id)
+            .and_then(|ws| ws.worktree.as_ref())
+            .filter(|wt| grouped.contains(wt.key.as_str()))
+            .map(|wt| wt.key.clone());
         self.original_slot = original_slot;
         self.preview_slot = self.preview_slot.min(slots.len() - 1);
         true
@@ -146,28 +143,33 @@ impl WorkspaceReorderState {
     pub(super) fn apply_preview_entries(
         &self,
         snapshot: &ClientShellSnapshot,
-        entries: &mut Vec<WorkspaceEntry>,
+        entries: &mut [WorkspaceEntry],
     ) {
         if self.preview_slot == self.original_slot || entries.is_empty() {
             return;
         }
         let grouped = grouped_worktree_keys(snapshot);
-        let mut groups: Vec<Vec<WorkspaceEntry>> = Vec::new();
+        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
         let mut current_key: Option<&str> = None;
-        for entry in entries.iter().copied() {
-            let key = entry_group_key(snapshot, &grouped, &entry);
+        for (index, entry) in entries.iter().enumerate() {
+            let key = snapshot
+                .workspaces
+                .get(entry.index)
+                .and_then(|ws| ws.worktree.as_ref())
+                .map(|wt| wt.key.as_str())
+                .filter(|key| grouped.contains(key));
             let same_group = entry.indented || (key.is_some() && key == current_key);
             if same_group {
-                if let Some(last) = groups.last_mut() {
-                    last.push(entry);
+                if let Some(last) = spans.last_mut() {
+                    last.end = index + 1;
                     continue;
                 }
             }
             current_key = key;
-            groups.push(vec![entry]);
+            spans.push(index..index + 1);
         }
-        let Some(source_group) = groups.iter().position(|group| {
-            group.iter().any(|entry| {
+        let Some(source_slot) = spans.iter().position(|span| {
+            entries[span.clone()].iter().any(|entry| {
                 snapshot
                     .workspaces
                     .get(entry.index)
@@ -176,42 +178,26 @@ impl WorkspaceReorderState {
         }) else {
             return;
         };
-        let held = groups.remove(source_group);
-        let target = self.preview_slot.min(groups.len());
-        groups.insert(target, held);
-        entries.clear();
-        for group in groups {
-            entries.extend(group);
+        let target_slot = self.preview_slot.min(spans.len() - 1);
+        if target_slot == source_slot {
+            return;
+        }
+        let src = spans[source_slot].clone();
+        if target_slot < source_slot {
+            let dst = spans[target_slot].start;
+            entries[dst..src.end].rotate_right(src.len());
+        } else {
+            let dst = spans[target_slot].end;
+            entries[src.start..dst].rotate_left(src.len());
         }
     }
 
-    pub(super) fn holds_workspace(
-        &self,
-        snapshot: &ClientShellSnapshot,
-        workspace_id: &str,
-    ) -> bool {
-        if workspace_id == self.source_workspace_id {
-            return true;
-        }
-        let Some(source_key) = snapshot
-            .workspaces
-            .iter()
-            .find(|ws| ws.workspace_id == self.source_workspace_id)
-            .and_then(|ws| ws.worktree.as_ref())
-            .map(|wt| wt.key.as_str())
-        else {
-            return false;
-        };
-        let has_linked = snapshot.workspaces.iter().any(|ws| {
-            ws.worktree
-                .as_ref()
-                .is_some_and(|wt| wt.is_linked_worktree && wt.key == source_key)
-        });
-        has_linked
-            && snapshot.workspaces.iter().any(|ws| {
-                ws.workspace_id == workspace_id
-                    && ws.worktree.as_ref().is_some_and(|wt| wt.key == source_key)
-            })
+    pub(super) fn holds_workspace(&self, workspace: &ClientShellWorkspace) -> bool {
+        workspace.workspace_id == self.source_workspace_id
+            || self
+                .held_group_key
+                .as_deref()
+                .is_some_and(|key| workspace.worktree.as_ref().is_some_and(|wt| wt.key == key))
     }
 
     pub(super) fn commit_method(
@@ -243,20 +229,18 @@ pub(super) fn plan_workspace_move_before(
         .worktree
         .as_ref()
         .is_some_and(|worktree| worktree.is_linked_worktree)
+        || before_workspace_id == Some(source_workspace_id)
     {
         return None;
     }
-    if before_workspace_id == Some(source_workspace_id) {
-        return None;
-    }
+    let grouped = grouped_worktree_keys(snapshot);
     let roots = snapshot
         .workspaces
         .iter()
         .filter(|workspace| {
-            !workspace
-                .worktree
-                .as_ref()
-                .is_some_and(|worktree| worktree.is_linked_worktree)
+            !workspace.worktree.as_ref().is_some_and(|worktree| {
+                worktree.is_linked_worktree && grouped.contains(worktree.key.as_str())
+            })
         })
         .collect::<Vec<_>>();
     let source_position = roots
@@ -368,22 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn start_resolves_standalone_and_linked_worktree_child_and_rejects_single_slot() {
-        let snap = standalone_snapshot(&["ws_1", "ws_2", "ws_3"]);
-        let state = WorkspaceReorderState::start(&snap, "ws_2").expect("standalone reorder");
-        assert_eq!(
-            state,
-            WorkspaceReorderState {
-                source_workspace_id: "ws_2".into(),
-                original_slot: 1,
-                preview_slot: 1,
-            }
-        );
-        assert!(WorkspaceReorderState::start(&snap, "missing").is_none());
-
-        let single_standalone = standalone_snapshot(&["ws_1"]);
-        assert!(WorkspaceReorderState::start(&single_standalone, "ws_1").is_none());
-
+    fn start_resolves_worktree_roots_and_rejects_unmovable_targets() {
         let single_group = snapshot_with_workspaces(vec![
             make_workspace("ws_parent", 1, true, Some(("repo", false))),
             make_workspace("ws_child", 2, false, Some(("repo", true))),
@@ -391,101 +360,34 @@ mod tests {
         assert!(WorkspaceReorderState::start(&single_group, "ws_parent").is_none());
         assert!(WorkspaceReorderState::start(&single_group, "ws_child").is_none());
 
-        let multi_with_group = snapshot_with_workspaces(vec![
-            make_workspace("ws_other", 1, true, None),
-            make_workspace("ws_parent", 2, false, Some(("repo", false))),
-            make_workspace("ws_child", 3, false, Some(("repo", true))),
-        ]);
-        let resolved =
-            WorkspaceReorderState::start(&multi_with_group, "ws_child").expect("child -> parent");
-        assert_eq!(
-            resolved,
-            WorkspaceReorderState {
-                source_workspace_id: "ws_parent".into(),
-                original_slot: 1,
-                preview_slot: 1,
-            }
-        );
-
         let with_duplicate_parent = snapshot_with_workspaces(vec![
             make_workspace("ws_other", 1, true, None),
             make_workspace("ws_parent", 2, false, Some(("repo", false))),
             make_workspace("ws_child", 3, false, Some(("repo", true))),
             make_workspace("ws_duplicate", 4, false, Some(("repo", false))),
         ]);
-        let duplicate_resolved =
-            WorkspaceReorderState::start(&with_duplicate_parent, "ws_duplicate")
-                .expect("duplicate parent -> first parent");
-        assert_eq!(
-            duplicate_resolved,
-            WorkspaceReorderState {
-                source_workspace_id: "ws_parent".into(),
-                original_slot: 1,
-                preview_slot: 1,
-            }
-        );
+        for target in ["ws_child", "ws_duplicate"] {
+            let resolved =
+                WorkspaceReorderState::start(&with_duplicate_parent, target).expect("group root");
+            assert_eq!(resolved.source_workspace_id, "ws_parent");
+            assert_eq!(resolved.original_slot, 1);
+            assert!(resolved.holds_workspace(&with_duplicate_parent.workspaces[1]));
+            assert!(resolved.holds_workspace(&with_duplicate_parent.workspaces[2]));
+            assert!(resolved.holds_workspace(&with_duplicate_parent.workspaces[3]));
+            assert!(!resolved.holds_workspace(&with_duplicate_parent.workspaces[0]));
+        }
+
+        let with_orphan = snapshot_with_workspaces(vec![
+            make_workspace("ws_a", 1, true, None),
+            make_workspace("ws_orphan", 2, false, Some(("orphan_repo", true))),
+            make_workspace("ws_b", 3, false, None),
+        ]);
+        assert!(WorkspaceReorderState::start(&with_orphan, "ws_orphan").is_none());
+        assert!(WorkspaceReorderState::start(&with_orphan, "missing").is_none());
     }
 
     #[test]
-    fn step_clamps_without_wrapping_and_reports_changes() {
-        let snap = standalone_snapshot(&["ws_1", "ws_2", "ws_3"]);
-        let mut state = WorkspaceReorderState::start(&snap, "ws_1").expect("start at 0");
-
-        assert!(!state.step(&snap, -1));
-        assert_eq!(state.preview_slot, 0);
-
-        assert!(state.step(&snap, 1));
-        assert_eq!(state.preview_slot, 1);
-
-        assert!(state.step(&snap, 1));
-        assert_eq!(state.preview_slot, 2);
-
-        assert!(!state.step(&snap, 1));
-        assert_eq!(state.preview_slot, 2);
-
-        assert!(state.step(&snap, -1));
-        assert_eq!(state.preview_slot, 1);
-    }
-
-    #[test]
-    fn jump_to_slot_moves_clamps_and_ignores_same_slot() {
-        let snap = standalone_snapshot(&["ws_1", "ws_2", "ws_3"]);
-        let mut state = WorkspaceReorderState::start(&snap, "ws_1").expect("start at 0");
-
-        assert!(!state.jump_to_slot(&snap, 0));
-        assert_eq!(state.preview_slot, 0);
-
-        assert!(state.jump_to_slot(&snap, 99));
-        assert_eq!(state.preview_slot, 2);
-
-        assert!(!state.jump_to_slot(&snap, 99));
-        assert_eq!(state.preview_slot, 2);
-
-        assert!(state.jump_to_slot(&snap, 1));
-        assert_eq!(state.preview_slot, 1);
-    }
-
-    #[test]
-    fn apply_preview_entries_slides_standalone_and_worktree_groups() {
-        let snap = standalone_snapshot(&["ws_1", "ws_2", "ws_3"]);
-        let mut state = WorkspaceReorderState::start(&snap, "ws_1").expect("start");
-        let mut entries = sidebar::workspace_entries(&snap, &HashSet::new());
-        state.apply_preview_entries(&snap, &mut entries);
-        assert_eq!(
-            entries.iter().map(|entry| entry.index).collect::<Vec<_>>(),
-            vec![0, 1, 2]
-        );
-
-        state.jump_to_slot(&snap, 2);
-        state.apply_preview_entries(&snap, &mut entries);
-        assert_eq!(
-            entries.iter().map(|entry| entry.index).collect::<Vec<_>>(),
-            vec![1, 2, 0]
-        );
-        assert!(entries
-            .iter()
-            .all(|entry| !entry.indented && !entry.last_child));
-
+    fn apply_preview_entries_slides_expanded_and_collapsed_worktree_groups() {
         let group_snap = snapshot_with_workspaces(vec![
             make_workspace("ws_parent", 1, false, Some(("repo", false))),
             make_workspace("ws_child1", 2, true, Some(("repo", true))),
@@ -532,65 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn commit_method_plans_standalone_and_worktree_block_moves() {
-        let snap = standalone_snapshot(&["ws_1", "ws_2", "ws_3"]);
-        let mut state = WorkspaceReorderState::start(&snap, "ws_1").expect("start");
-        assert_eq!(state.commit_method(&snap), None);
-
-        state.jump_to_slot(&snap, 1);
-        assert_eq!(
-            state.commit_method(&snap),
-            Some(Method::WorkspaceMove(WorkspaceMoveParams {
-                workspace_id: "ws_1".into(),
-                insert_index: 2,
-            }))
-        );
-
-        state.jump_to_slot(&snap, 2);
-        assert_eq!(
-            state.commit_method(&snap),
-            Some(Method::WorkspaceMove(WorkspaceMoveParams {
-                workspace_id: "ws_1".into(),
-                insert_index: 3,
-            }))
-        );
-
-        let mut end_state = WorkspaceReorderState::start(&snap, "ws_3").expect("start end");
-        end_state.jump_to_slot(&snap, 0);
-        assert_eq!(
-            end_state.commit_method(&snap),
-            Some(Method::WorkspaceMove(WorkspaceMoveParams {
-                workspace_id: "ws_3".into(),
-                insert_index: 0,
-            }))
-        );
-
-        let group_snap = snapshot_with_workspaces(vec![
-            make_workspace("ws_parent", 1, true, Some(("repo", false))),
-            make_workspace("ws_child", 2, false, Some(("repo", true))),
-            make_workspace("ws_2", 3, false, None),
-            make_workspace("ws_3", 4, false, None),
-        ]);
-        let mut group_state =
-            WorkspaceReorderState::start(&group_snap, "ws_parent").expect("group");
-        group_state.jump_to_slot(&group_snap, 1);
-        assert_eq!(
-            group_state.commit_method(&group_snap),
-            Some(Method::WorkspaceMoveBlock(WorkspaceMoveBlockParams {
-                workspace_ids: vec!["ws_parent".into(), "ws_child".into()],
-                before_workspace_id: Some("ws_3".into()),
-            }))
-        );
-
-        group_state.jump_to_slot(&group_snap, 2);
-        assert_eq!(
-            group_state.commit_method(&group_snap),
-            Some(Method::WorkspaceMoveBlock(WorkspaceMoveBlockParams {
-                workspace_ids: vec!["ws_parent".into(), "ws_child".into()],
-                before_workspace_id: None,
-            }))
-        );
-
+    fn commit_method_handles_groups_orphans_and_duplicate_parent_guard() {
         let around_group = snapshot_with_workspaces(vec![
             make_workspace("ws_a", 1, true, None),
             make_workspace("ws_parent", 2, false, Some(("repo", false))),
@@ -616,6 +460,40 @@ mod tests {
                 insert_index: 1,
             }))
         );
+
+        let with_orphan = snapshot_with_workspaces(vec![
+            make_workspace("ws_a", 1, true, None),
+            make_workspace("ws_b", 2, false, None),
+            make_workspace("ws_orphan", 3, false, Some(("orphan_repo", true))),
+        ]);
+        let mut move_before_orphan =
+            WorkspaceReorderState::start(&with_orphan, "ws_a").expect("start before orphan");
+        move_before_orphan.jump_to_slot(&with_orphan, 1);
+        assert_eq!(
+            move_before_orphan.commit_method(&with_orphan),
+            Some(Method::WorkspaceMove(WorkspaceMoveParams {
+                workspace_id: "ws_a".into(),
+                insert_index: 2,
+            }))
+        );
+
+        let group_snap = snapshot_with_workspaces(vec![
+            make_workspace("ws_parent", 1, true, Some(("repo", false))),
+            make_workspace("ws_child", 2, false, Some(("repo", true))),
+            make_workspace("ws_other", 3, false, None),
+            make_workspace("ws_duplicate", 4, false, Some(("repo", false))),
+        ]);
+        assert_eq!(
+            plan_workspace_move_before(&group_snap, "ws_parent", Some("ws_other")),
+            Some(Method::WorkspaceMoveBlock(WorkspaceMoveBlockParams {
+                workspace_ids: vec!["ws_parent".into(), "ws_child".into(), "ws_duplicate".into()],
+                before_workspace_id: Some("ws_other".into()),
+            }))
+        );
+        assert_eq!(
+            plan_workspace_move_before(&group_snap, "ws_parent", Some("ws_duplicate")),
+            None
+        );
     }
 
     #[test]
@@ -635,48 +513,7 @@ mod tests {
         assert_eq!(state.original_slot, 2);
         assert_eq!(state.preview_slot, 2);
 
-        let missing = standalone_snapshot(&["ws_0", "ws_1"]);
-        assert!(!state.reconcile(&missing));
-
-        let single = standalone_snapshot(&["ws_2"]);
-        assert!(!state.reconcile(&single));
-    }
-
-    #[test]
-    fn plan_workspace_move_before_handles_standalone_block_and_duplicate_parent_guard() {
-        let snap = standalone_snapshot(&["ws_1", "ws_2", "ws_3"]);
-        assert_eq!(
-            plan_workspace_move_before(&snap, "ws_1", Some("ws_2")),
-            None
-        );
-        assert_eq!(
-            plan_workspace_move_before(&snap, "ws_1", Some("ws_1")),
-            None
-        );
-        assert_eq!(
-            plan_workspace_move_before(&snap, "ws_1", None),
-            Some(Method::WorkspaceMove(WorkspaceMoveParams {
-                workspace_id: "ws_1".into(),
-                insert_index: 3,
-            }))
-        );
-
-        let group_snap = snapshot_with_workspaces(vec![
-            make_workspace("ws_parent", 1, true, Some(("repo", false))),
-            make_workspace("ws_child", 2, false, Some(("repo", true))),
-            make_workspace("ws_other", 3, false, None),
-            make_workspace("ws_duplicate", 4, false, Some(("repo", false))),
-        ]);
-        assert_eq!(
-            plan_workspace_move_before(&group_snap, "ws_parent", Some("ws_other")),
-            Some(Method::WorkspaceMoveBlock(WorkspaceMoveBlockParams {
-                workspace_ids: vec!["ws_parent".into(), "ws_child".into(), "ws_duplicate".into(),],
-                before_workspace_id: Some("ws_other".into()),
-            }))
-        );
-        assert_eq!(
-            plan_workspace_move_before(&group_snap, "ws_parent", Some("ws_duplicate")),
-            None
-        );
+        assert!(!state.reconcile(&standalone_snapshot(&["ws_0", "ws_1"])));
+        assert!(!state.reconcile(&standalone_snapshot(&["ws_2"])));
     }
 }

@@ -70,10 +70,10 @@ fn workspace_reorder_enter_renders_pill_and_slides_preview_without_server_action
 
     let frame = state.compose(100, 24).expect("reorder frame");
     let rows = frame_rows(&frame);
+    let last_row = rows.last().expect("footer row");
     assert!(
-        rows.last().is_some_and(|row| row.contains(" REORDER ")),
-        "expected REORDER footer pill in {:?}",
-        rows.last()
+        last_row.contains(" REORDER "),
+        "expected REORDER footer pill in {last_row:?}"
     );
     assert_eq!(hit_workspace_ids(&state), vec!["ws_1", "ws_2", "ws_3"]);
 
@@ -184,15 +184,14 @@ fn workspace_reorder_escape_cancels_and_restores_original_order() {
 }
 
 #[test]
-fn workspace_reorder_custom_override_bindings_work() {
+fn workspace_reorder_reuses_navigate_direction_bindings() {
     let config = reorder_config(
         r#"
 reorder_workspace = "prefix+m"
-reorder_workspace_up = "k"
-reorder_workspace_down = "j"
-reorder_workspace_confirm = "space"
-reorder_workspace_cancel = "q"
-reorder_workspace_slot = "alt+1..9"
+navigate_workspace_up = "k"
+navigate_workspace_down = "j"
+navigate_pane_up = ""
+navigate_pane_down = ""
 "#,
     );
     let mut state = state_with_reorder(&config, workspaces_snapshot(3));
@@ -201,33 +200,12 @@ reorder_workspace_slot = "alt+1..9"
     assert_eq!(state.mode, ClientShellMode::ReorderWorkspace);
 
     press_key(&mut state, KeyCode::Char('j'), KeyModifiers::empty());
-    state.compose(100, 24).expect("custom down");
+    state.compose(100, 24).expect("navigate down");
     assert_eq!(hit_workspace_ids(&state), vec!["ws_2", "ws_1", "ws_3"]);
 
     press_key(&mut state, KeyCode::Char('k'), KeyModifiers::empty());
-    state.compose(100, 24).expect("custom up");
+    state.compose(100, 24).expect("navigate up");
     assert_eq!(hit_workspace_ids(&state), vec!["ws_1", "ws_2", "ws_3"]);
-
-    press_key(&mut state, KeyCode::Char('3'), KeyModifiers::ALT);
-    state.compose(100, 24).expect("custom alt+3 slot");
-    assert_eq!(hit_workspace_ids(&state), vec!["ws_2", "ws_3", "ws_1"]);
-
-    let cancel = press_key(&mut state, KeyCode::Char('q'), KeyModifiers::empty());
-    assert!(cancel.actions.is_empty());
-    assert_eq!(state.mode, ClientShellMode::Terminal);
-
-    press_prefix_and(&mut state, 'm');
-    press_key(&mut state, KeyCode::Char('2'), KeyModifiers::ALT);
-    let confirm = press_key(&mut state, KeyCode::Char(' '), KeyModifiers::empty());
-    assert_eq!(state.mode, ClientShellMode::Terminal);
-    assert!(matches!(
-        &confirm.actions[..],
-        [ClientShellAction::Endpoint { request, .. }]
-            if request.method == Method::WorkspaceMove(WorkspaceMoveParams {
-                workspace_id: "ws_1".into(),
-                insert_index: 2,
-            })
-    ));
 }
 
 #[test]
@@ -308,4 +286,17 @@ fn workspace_reorder_reconciles_snapshot_and_noops_on_single_workspace() {
     state2.set_snapshot(Box::new(shrunk));
     assert_eq!(state2.mode, ClientShellMode::Terminal);
     assert!(state2.workspace_reorder.is_none());
+}
+
+#[test]
+fn workspace_reorder_collapsed_sidebar_previews_moved_order() {
+    let config = reorder_config("reorder_workspace = \"prefix+m\"");
+    let mut state = state_with_reorder(&config, workspaces_snapshot(3));
+    state.sidebar_collapsed = true;
+    state.compose(100, 24).expect("collapsed initial");
+
+    press_prefix_and(&mut state, 'm');
+    press_key(&mut state, KeyCode::Down, KeyModifiers::empty());
+    state.compose(100, 24).expect("collapsed preview");
+    assert_eq!(hit_workspace_ids(&state), vec!["ws_2", "ws_1", "ws_3"]);
 }

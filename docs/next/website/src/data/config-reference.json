@@ -539,37 +539,7 @@
           "key": "keys.reorder_workspace",
           "type": "keybinding",
           "default": "unset",
-          "description": "Enter hold-and-slide workspace reorder mode for the active workspace or worktree group. Unset by default."
-        },
-        {
-          "key": "keys.reorder_workspace_up",
-          "type": "keybinding",
-          "default": "unset",
-          "description": "Move the held workspace up one slot inside reorder mode. Unset by default; falls back to up or keys.navigate_workspace_up."
-        },
-        {
-          "key": "keys.reorder_workspace_down",
-          "type": "keybinding",
-          "default": "unset",
-          "description": "Move the held workspace down one slot inside reorder mode. Unset by default; falls back to down or keys.navigate_workspace_down."
-        },
-        {
-          "key": "keys.reorder_workspace_confirm",
-          "type": "keybinding",
-          "default": "unset",
-          "description": "Drop the held workspace at its preview slot and commit the reorder. Unset by default; falls back to enter."
-        },
-        {
-          "key": "keys.reorder_workspace_cancel",
-          "type": "keybinding",
-          "default": "unset",
-          "description": "Cancel workspace reorder mode and restore the original order. Unset by default; falls back to esc."
-        },
-        {
-          "key": "keys.reorder_workspace_slot",
-          "type": "keybinding",
-          "default": "unset",
-          "description": "Jump the held workspace directly to slot 1-9 inside reorder mode. Unset by default; falls back to plain 1..9."
+          "description": "Enter hold-and-slide workspace reorder mode for the active workspace or worktree group. Inside reorder mode, use up/down (or keys.navigate_workspace_up/down) and 1-9 to move, enter to confirm, and esc to cancel. Unset by default."
         },
         {
           "key": "keys.workspace_picker",

@@ -149,11 +149,7 @@ impl ClientShellState {
         }
         if endpoint_id == &self.active_endpoint_id && status != ClientEndpointStatus::Online {
             self.pending_workspace_highlight = None;
-            self.workspace_reorder = None;
-            self.reveal_reorder_workspace = false;
-            if self.mode == ClientShellMode::ReorderWorkspace {
-                self.mode = self.copy_or_terminal_mode();
-            }
+            self.clear_workspace_reorder();
         }
         if let Some(endpoint) = self
             .endpoints
@@ -243,11 +239,7 @@ impl ClientShellState {
             self.active_endpoint_id = endpoint_id.clone();
             self.pane_surface = None;
             self.pending_pane_surface = None;
-            self.workspace_reorder = None;
-            self.reveal_reorder_workspace = false;
-            if self.mode == ClientShellMode::ReorderWorkspace {
-                self.mode = self.copy_or_terminal_mode();
-            }
+            self.clear_workspace_reorder();
         }
         self.apply_active_snapshot(snapshot, generation);
         if switching_endpoint {

@@ -258,8 +258,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
-    pub(super) workspace_reorder: Option<&'a super::workspace_reorder::WorkspaceReorderState>,
-    pub(super) reveal_reorder_workspace: &'a mut bool,
+    pub(super) workspace_reorder: Option<&'a mut super::workspace_reorder::WorkspaceReorderState>,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
 }
@@ -308,13 +307,9 @@ pub(super) fn render_shell(
                 snapshot,
                 config,
                 state
-                    .workspace_reorder
-                    .map(|reorder| reorder.source_workspace_id.as_str())
-                    .or_else(|| {
-                        state
-                            .selected_workspace_id
-                            .map(|target| target.workspace_id.as_str())
-                    }),
+                    .selected_workspace_id
+                    .map(|target| target.workspace_id.as_str()),
+                state.workspace_reorder.as_deref(),
                 &mut hits,
             );
         } else {

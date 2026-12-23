@@ -906,7 +906,6 @@ pub(crate) struct ClientShellState {
     pub(super) workspace_reorder: Option<super::workspace_reorder::WorkspaceReorderState>,
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
-    pub(super) reveal_reorder_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
@@ -1082,7 +1081,6 @@ impl ClientShellState {
             workspace_reorder: None,
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,
-            reveal_reorder_workspace: false,
             overlay,
             previous_pane_id: None,
             pane_mouse_gesture: None,
@@ -1136,6 +1134,13 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn clear_workspace_reorder(&mut self) {
+        self.workspace_reorder = None;
+        if self.mode == ClientShellMode::ReorderWorkspace {
+            self.mode = self.copy_or_terminal_mode();
+        }
+    }
+
     pub(super) fn resume_mobile_switcher_if_ready(&mut self) -> bool {
         if !self.mobile_switcher_suspended || self.overlay.is_some() {
             return false;
@@ -1150,10 +1155,6 @@ impl ClientShellState {
             self.mode = self.copy_or_terminal_mode();
             self.navigate_workspace_id = None;
             self.workspace_reorder = None;
-            self.reveal_reorder_workspace = false;
-            if self.mode == ClientShellMode::ReorderWorkspace {
-                self.mode = ClientShellMode::Terminal;
-            }
         } else {
             self.mode = ClientShellMode::Navigate;
         }
@@ -1280,11 +1281,7 @@ impl ClientShellState {
         self.endpoint_error = None;
         self.endpoint_error_deadline = None;
         self.navigate_workspace_id = None;
-        self.workspace_reorder = None;
-        self.reveal_reorder_workspace = false;
-        if self.mode == ClientShellMode::ReorderWorkspace {
-            self.mode = ClientShellMode::Terminal;
-        }
+        self.clear_workspace_reorder();
         self.pending_workspace_highlight = None;
         self.overlay = self
             .config
@@ -1425,7 +1422,6 @@ impl ClientShellState {
                 )
             {
                 self.workspace_reorder = None;
-                self.reveal_reorder_workspace = false;
                 self.mode = ClientShellMode::Terminal;
             }
         }
@@ -1607,16 +1603,13 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
-        if let Some(snapshot) = self.snapshot.as_deref() {
-            if let Some(reorder) = self.workspace_reorder.as_mut() {
-                if !reorder.reconcile(snapshot) {
-                    self.workspace_reorder = None;
-                    self.reveal_reorder_workspace = false;
-                    if self.mode == ClientShellMode::ReorderWorkspace {
-                        self.mode = self.copy_or_terminal_mode();
-                    }
-                }
-            }
+        if self
+            .snapshot
+            .as_deref()
+            .zip(self.workspace_reorder.as_mut())
+            .is_some_and(|(snapshot, reorder)| !reorder.reconcile(snapshot))
+        {
+            self.clear_workspace_reorder();
         }
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
@@ -1711,10 +1704,6 @@ impl ClientShellState {
             self.mode = ClientShellMode::Terminal;
             self.navigate_workspace_id = None;
             self.workspace_reorder = None;
-            self.reveal_reorder_workspace = false;
-            if self.mode == ClientShellMode::ReorderWorkspace {
-                self.mode = ClientShellMode::Terminal;
-            }
             if !matches!(
                 self.overlay.as_ref(),
                 Some(ClientShellOverlay::Onboarding | ClientShellOverlay::ProductAnnouncement(_))
