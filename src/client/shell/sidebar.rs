@@ -12,6 +12,20 @@ fn workspace_selection_background(palette: &Palette) -> ratatui::style::Color {
     }
 }
 
+pub(in crate::client::shell) fn workspace_reorder_background(
+    palette: &Palette,
+) -> ratatui::style::Color {
+    match (palette.panel_bg, palette.peach) {
+        (ratatui::style::Color::Rgb(br, bg, bb), ratatui::style::Color::Rgb(pr, pg, pb)) => {
+            let mix = |base: u8, tint: u8| -> u8 {
+                (f32::from(base) * 0.8 + f32::from(tint) * 0.2).round() as u8
+            };
+            ratatui::style::Color::Rgb(mix(br, pr), mix(bg, pg), mix(bb, pb))
+        }
+        _ => palette.surface1,
+    }
+}
+
 pub(in crate::client::shell) fn collapsed_workspace_indices(
     snapshot: &ClientShellSnapshot,
     workspace_reorder: Option<&super::workspace_reorder::WorkspaceReorderState>,
@@ -68,6 +82,7 @@ pub(crate) fn render_collapsed_sidebar(
 ) {
     let palette = &config.palette;
     let selection_background = workspace_selection_background(palette);
+    let reorder_background = workspace_reorder_background(palette);
     let active_background = workspace_active_background(
         palette,
         selected_workspace_id.is_some() || workspace_reorder.is_some(),
@@ -87,14 +102,21 @@ pub(crate) fn render_collapsed_sidebar(
             workspace_area.width,
             1,
         );
-        let selected = workspace_reorder.is_some_and(|reorder| reorder.holds_workspace(workspace))
-            || selected_workspace_id == Some(workspace.workspace_id.as_str());
-        if selected {
+        let held = workspace_reorder.is_some_and(|reorder| reorder.holds_workspace(workspace));
+        let selected = !held && selected_workspace_id == Some(workspace.workspace_id.as_str());
+        if held {
+            buffer.set_style(rect, Style::default().bg(reorder_background));
+        } else if selected {
             buffer.set_style(rect, Style::default().bg(selection_background));
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(active_background));
         }
-        let number_style = if selected {
+        let number_style = if held {
+            Style::default()
+                .fg(palette.peach)
+                .bg(reorder_background)
+                .add_modifier(Modifier::BOLD)
+        } else if selected {
             Style::default()
                 .fg(palette.overlay1)
                 .bg(selection_background)
@@ -350,11 +372,11 @@ pub(crate) fn render_sidebar(
             .workspace_reorder
             .as_deref()
             .is_some_and(|reorder| reorder.holds_workspace(workspace));
-        let selected = held
-            || state.selected_workspace_id.is_some_and(|target| {
+        let selected = !held
+            && state.selected_workspace_id.is_some_and(|target| {
                 target.matches(state.active_endpoint_id, &workspace.workspace_id)
             });
-        let dragged = held || state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
+        let dragged = state.dragged_workspace_id == Some(workspace.workspace_id.as_str());
         render_workspace_rows(
             buffer,
             rect,
@@ -366,6 +388,7 @@ pub(crate) fn render_sidebar(
             selected,
             state.selected_workspace_id.is_some() || state.workspace_reorder.is_some(),
             dragged,
+            held,
             palette,
         );
         let group_toggle = render_parent_group_toggle(
@@ -707,6 +730,7 @@ pub(in crate::client::shell) fn workspace_rows(
     )
 }
 
+#[allow(clippy::too_many_arguments)] // Renders a single workspace row with its explicit visual state flags.
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
@@ -718,6 +742,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
     selected: bool,
     navigating: bool,
     dragged: bool,
+    held: bool,
     palette: &Palette,
 ) {
     for (row_index, row) in rows.iter().enumerate() {
@@ -751,9 +776,21 @@ pub(in crate::client::shell) fn render_workspace_rows(
         } else {
             x = x.saturating_add(3);
         }
-        let highlighted = focused || dragged;
+        if held && area.width > 0 {
+            put_text(
+                buffer,
+                area.x,
+                y,
+                1,
+                "▎",
+                Style::default().fg(palette.peach),
+            );
+        }
+        let highlighted = focused || dragged || held;
         let workspace_style = Style::default()
-            .fg(if highlighted {
+            .fg(if held {
+                palette.peach
+            } else if highlighted {
                 palette.text
             } else {
                 palette.subtext0
@@ -787,7 +824,9 @@ pub(in crate::client::shell) fn render_workspace_rows(
         );
     }
 
-    let background = if selected {
+    let background = if held {
+        Some(workspace_reorder_background(palette))
+    } else if selected {
         Some(workspace_selection_background(palette))
     } else if dragged {
         Some(palette.surface1)

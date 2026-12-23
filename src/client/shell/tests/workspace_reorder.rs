@@ -77,6 +77,18 @@ fn workspace_reorder_enter_renders_pill_and_slides_preview_without_server_action
     );
     assert_eq!(hit_workspace_ids(&state), vec!["ws_1", "ws_2", "ws_3"]);
 
+    let buffer = frame.to_ratatui_buffer().expect("ratatui buffer");
+    let palette = &state.config.palette;
+    let reorder_bg = super::sidebar::workspace_reorder_background(palette);
+    assert_ne!(reorder_bg, palette.selection_bg);
+    assert_ne!(reorder_bg, palette.active_row_bg);
+    let held_rect = state.hits.workspaces[0].rect;
+    assert_eq!(buffer[(held_rect.x, held_rect.y)].symbol(), "▎");
+    assert_eq!(buffer[(held_rect.x, held_rect.y)].fg, palette.peach);
+    assert_eq!(buffer[(held_rect.x + 1, held_rect.y)].bg, reorder_bg);
+    let pill_col = last_row.find(" REORDER ").expect("pill column") as u16;
+    assert_eq!(buffer[(pill_col + 1, 23)].bg, palette.peach);
+
     let down1 = press_key(&mut state, KeyCode::Down, KeyModifiers::empty());
     assert!(down1.actions.is_empty());
     state.compose(100, 24).expect("slid to slot 1");
@@ -289,7 +301,7 @@ fn workspace_reorder_reconciles_snapshot_and_noops_on_single_workspace() {
 }
 
 #[test]
-fn workspace_reorder_collapsed_sidebar_previews_moved_order() {
+fn workspace_reorder_collapsed_sidebar_previews_and_highlights_held_row() {
     let config = reorder_config("reorder_workspace = \"prefix+m\"");
     let mut state = state_with_reorder(&config, workspaces_snapshot(3));
     state.sidebar_collapsed = true;
@@ -297,6 +309,15 @@ fn workspace_reorder_collapsed_sidebar_previews_moved_order() {
 
     press_prefix_and(&mut state, 'm');
     press_key(&mut state, KeyCode::Down, KeyModifiers::empty());
-    state.compose(100, 24).expect("collapsed preview");
+    let frame = state.compose(100, 24).expect("collapsed preview");
     assert_eq!(hit_workspace_ids(&state), vec!["ws_2", "ws_1", "ws_3"]);
+
+    let buffer = frame.to_ratatui_buffer().expect("collapsed buffer");
+    let palette = &state.config.palette;
+    let held_rect = state.hits.workspaces[1].rect;
+    assert_eq!(
+        buffer[(held_rect.x, held_rect.y)].bg,
+        super::sidebar::workspace_reorder_background(palette)
+    );
+    assert_eq!(buffer[(held_rect.x, held_rect.y)].fg, palette.peach);
 }

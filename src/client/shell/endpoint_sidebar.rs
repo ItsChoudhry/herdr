@@ -142,6 +142,7 @@ pub(super) fn render_collapsed(
         };
         let active_reorder = state.workspace_reorder.as_deref().filter(|_| active);
         let indices = super::sidebar::collapsed_workspace_indices(snapshot, active_reorder);
+        let reorder_background = super::sidebar::workspace_reorder_background(palette);
         for workspace_index in indices {
             let workspace = &snapshot.workspaces[workspace_index];
             if skip > 0 {
@@ -153,8 +154,9 @@ pub(super) fn render_collapsed(
             }
             let rect = Rect::new(workspace_area.x, y, workspace_area.width, 1);
             let focused = active && workspace.focused;
-            let selected = active_reorder.is_some_and(|reorder| reorder.holds_workspace(workspace))
-                || state.selected_workspace_id.is_some_and(|target| {
+            let held = active_reorder.is_some_and(|reorder| reorder.holds_workspace(workspace));
+            let selected = !held
+                && state.selected_workspace_id.is_some_and(|target| {
                     target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                 });
             let selection_background = if palette.selection_bg == ratatui::style::Color::Reset {
@@ -162,7 +164,9 @@ pub(super) fn render_collapsed(
             } else {
                 palette.selection_bg
             };
-            if selected {
+            if held {
+                buffer.set_style(rect, Style::default().bg(reorder_background));
+            } else if selected {
                 buffer.set_style(rect, Style::default().bg(selection_background));
             } else if focused {
                 buffer.set_style(
@@ -188,12 +192,14 @@ pub(super) fn render_collapsed(
                 number_width,
                 &number,
                 Style::default()
-                    .fg(if focused && !stale {
+                    .fg(if held && !stale {
+                        palette.peach
+                    } else if focused && !stale {
                         palette.text
                     } else {
                         palette.overlay0
                     })
-                    .add_modifier(dim),
+                    .add_modifier(if held { dim | Modifier::BOLD } else { dim }),
             );
             put_text(
                 buffer,
@@ -505,8 +511,8 @@ pub(super) fn render_expanded(
                         .workspace_reorder
                         .as_deref()
                         .is_some_and(|reorder| reorder.holds_workspace(workspace));
-                let selected = held
-                    || state.selected_workspace_id.is_some_and(|target| {
+                let selected = !held
+                    && state.selected_workspace_id.is_some_and(|target| {
                         target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                     });
                 super::sidebar::render_workspace_rows(
@@ -519,6 +525,7 @@ pub(super) fn render_expanded(
                     endpoint_active && workspace.focused,
                     selected,
                     state.selected_workspace_id.is_some() || state.workspace_reorder.is_some(),
+                    false,
                     held,
                     palette,
                 );
